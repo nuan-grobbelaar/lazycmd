@@ -48,6 +48,8 @@ The left column has `[1] Commands` over `[2] Jobs`. `[3] Output` fills the right
 | Key | Where | Does |
 |---|---|---|
 | `↑`/`↓`, `j`/`k` | Commands, Jobs | move the selection |
+| `pgup`/`pgdn` | Commands | move a page up / down (the list scrolls when it is taller than the panel; the title shows `↑`/`↓`/`↕`) |
+| `home`/`g`, `end`/`G` | Commands | jump to the first / last command |
 | `enter` | Commands | run the selected command (opens its form first if it has params) |
 | `t` | Commands | run it with the real terminal, for full-screen programs (vim, less, psql). A command with `terminal: true` (marked `⧉`) does this on `enter` |
 | `.` | Commands | run the **last command run in this repo** again, with the same answers (like a shell's `!!`) |

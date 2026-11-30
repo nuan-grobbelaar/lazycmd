@@ -52,6 +52,10 @@ type Model struct {
 	allRows []flatRow // every row, unfiltered
 	rows    []flatRow // rows currently visible under the filter
 	cursor  int       // index into rows; -1 if nothing selectable
+	// listOffset is the first line of the scrollable list shown. Kept
+	// between frames so the window only moves when the cursor would
+	// leave it.
+	listOffset int
 
 	filtering   bool
 	filterQuery string
@@ -419,6 +423,8 @@ func filterRows(all []flatRow, query string) []flatRow {
 func (m *Model) applyFilter() {
 	m.rows = filterRows(m.allRows, m.filterQuery)
 	m.cursor = firstSelectable(m.rows)
+	m.listOffset = 0
+	m.scrollListToCursor()
 }
 
 func (m Model) Init() tea.Cmd {
@@ -458,6 +464,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if wsMsg, ok := msg.(tea.WindowSizeMsg); ok {
 		m.width, m.height = wsMsg.Width, wsMsg.Height
 		m.layout()
+		m.scrollListToCursor()
 		m.ready = true
 		if m.activeForm != nil {
 			// A form caches the width/height given to it at creation and
@@ -876,6 +883,14 @@ func (m Model) updateListFocus(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.moveCursor(-1)
 	case "down", "j":
 		m.moveCursor(1)
+	case "pgup":
+		m.movePage(-1)
+	case "pgdown":
+		m.movePage(1)
+	case "home", "g":
+		m.moveCursorTo(firstSelectable(m.rows))
+	case "end", "G":
+		m.moveCursorTo(lastSelectable(m.rows))
 	case "enter":
 		if m.cursor >= 0 && !m.rows[m.cursor].isHeader {
 			return m.selectRow(runPanel)
@@ -1268,6 +1283,37 @@ func (m *Model) moveCursor(delta int) {
 	if next >= 0 && next < len(m.rows) {
 		m.cursor = next
 	}
+	m.scrollListToCursor()
+}
+
+// lastSelectable is the index of the last non-header row, or -1.
+func lastSelectable(rows []flatRow) int {
+	for i := len(rows) - 1; i >= 0; i-- {
+		if !rows[i].isHeader {
+			return i
+		}
+	}
+	return -1
+}
+
+// moveCursorTo jumps to row i (ignored when there is none).
+func (m *Model) moveCursorTo(i int) {
+	if i >= 0 {
+		m.cursor = i
+		m.scrollListToCursor()
+	}
+}
+
+// movePage moves the cursor by one page of rows in direction dir
+// (+1/-1), stopping at the first/last selectable row.
+func (m *Model) movePage(dir int) {
+	for i := 0; i < m.listHeight(); i++ {
+		before := m.cursor
+		m.moveCursor(dir)
+		if m.cursor == before {
+			break
+		}
+	}
 }
 
 const (
@@ -1416,7 +1462,7 @@ func (m Model) View() string {
 func (m Model) renderBase() string {
 	leftWidth, outputWidth, jobsH, bodyHeight := m.dims()
 
-	cmdPanel := renderPanel("[1] Commands", m.renderList(leftWidth-2), leftWidth, bodyHeight-jobsH, m.focus == focusList)
+	cmdPanel := renderPanel("[1] Commands"+m.scrollHint(), m.renderList(leftWidth-2), leftWidth, bodyHeight-jobsH, m.focus == focusList)
 	jobsTitle := "[2] Jobs"
 	if m.showHistory {
 		jobsTitle = "[2] Jobs + history"
@@ -1657,46 +1703,43 @@ func rowMeta(c config.ResolvedCommand) string {
 	return meta
 }
 
-func (m Model) renderList(width int) string {
+// listLines renders the scrollable part of the Commands list (not the
+// filter line). It also returns the line the cursor is on (-1 if none)
+// and each row's first line, so the scroll logic can find headers.
+func (m Model) listLines(width int) (lines []string, cursorLine int, rowLine []int) {
 	headerStyle := lipgloss.NewStyle().Foreground(colorTextDim)
 	plainStyle := lipgloss.NewStyle().Foreground(colorTextSoft)
 	dimStyle := lipgloss.NewStyle().Foreground(colorTextDim)
-	filterStyle := lipgloss.NewStyle().Foreground(colorAccent)
 	selStyle := selectedRowStyle(m.focus == focusList)
 	yellowStyle := lipgloss.NewStyle().Foreground(colorYellow)
-
-	var b strings.Builder
-	if m.filtering || m.filterQuery != "" {
-		b.WriteString(filterStyle.Render("/ " + m.filterQuery))
-		b.WriteByte('\n')
-	}
 
 	if len(m.rows) == 0 {
 		msg := "  no matches"
 		if len(m.allRows) == 0 {
 			msg = "  no commands found\n\n  add scripts to\n  ~/.config/lazycmd/scripts\n  or .lazycmd/scripts\n  in this project"
 		}
-		b.WriteString(plainStyle.Render(msg))
-		return b.String()
+		return strings.Split(plainStyle.Render(msg), "\n"), -1, nil
 	}
 
+	cursorLine = -1
+	rowLine = make([]int, len(m.rows))
 	for i, row := range m.rows {
-		if i > 0 {
-			b.WriteByte('\n')
-		}
 		switch {
 		case row.isHeader:
 			if i > 0 {
-				b.WriteByte('\n')
+				lines = append(lines, "") // blank line between groups
 			}
-			b.WriteString(headerStyle.Render(" " + strings.ToUpper(row.label)))
+			rowLine[i] = len(lines)
+			lines = append(lines, headerStyle.Render(" "+strings.ToUpper(row.label)))
 		case i == m.cursor:
 			style := selStyle
 			if isWarnRow(row.cmd) {
 				style = style.Foreground(colorYellow)
 			}
 			line := spread(" ▸ "+row.label, rowMeta(row.cmd)+" ", width)
-			b.WriteString(style.Width(width).Render(line))
+			rowLine[i] = len(lines)
+			cursorLine = len(lines)
+			lines = append(lines, style.Width(width).Render(line))
 		default:
 			label := "   " + row.label
 			if isWarnRow(row.cmd) {
@@ -1705,10 +1748,91 @@ func (m Model) renderList(width int) string {
 				label = yellowStyle.Render(label)
 			}
 			line := spread(label, dimStyle.Render(rowMeta(row.cmd)+" "), width)
-			b.WriteString(plainStyle.Render(line))
+			rowLine[i] = len(lines)
+			lines = append(lines, plainStyle.Render(line))
 		}
 	}
-	return b.String()
+	return lines, cursorLine, rowLine
+}
+
+func (m Model) showFilterLine() bool { return m.filtering || m.filterQuery != "" }
+
+// listHeight is how many lines of the list fit in the Commands panel,
+// after its borders and the pinned filter line.
+func (m Model) listHeight() int {
+	_, _, jobsH, bodyHeight := m.dims()
+	h := bodyHeight - jobsH - 2
+	if m.showFilterLine() {
+		h--
+	}
+	return max(1, h)
+}
+
+// listWidth is the inner width of the Commands panel.
+func (m Model) listWidth() int {
+	leftWidth, _, _, _ := m.dims()
+	return leftWidth - 2
+}
+
+// scrollListToCursor moves listOffset only as far as needed to keep the
+// cursor line on screen. Scrolling up onto a group's first command also
+// pulls that group's header (and the blank line above it) into view when
+// they fit, so you can see which group you're in; the cursor wins if not.
+func (m *Model) scrollListToCursor() {
+	lines, cl, rowLine := m.listLines(m.listWidth())
+	h := m.listHeight()
+	off := m.listOffset
+	if cl >= 0 {
+		if cl >= off+h {
+			off = cl - h + 1
+		}
+		if cl < off {
+			off = cl
+		}
+		if m.cursor > 0 && m.rows[m.cursor-1].isHeader {
+			want := rowLine[m.cursor-1]
+			if want > 0 {
+				want-- // the blank line above the header
+			}
+			if want < off {
+				if cl-want < h {
+					off = want
+				} else if cl-rowLine[m.cursor-1] < h {
+					off = rowLine[m.cursor-1]
+				}
+			}
+		}
+	}
+	m.listOffset = max(0, min(off, len(lines)-h))
+}
+
+// scrollHint is the arrow(s) appended to the panel title when lines are
+// hidden above and/or below the window.
+func (m Model) scrollHint() string {
+	lines, _, _ := m.listLines(m.listWidth())
+	above := m.listOffset > 0
+	below := m.listOffset+m.listHeight() < len(lines)
+	switch {
+	case above && below:
+		return " ↕"
+	case above:
+		return " ↑"
+	case below:
+		return " ↓"
+	}
+	return ""
+}
+
+func (m Model) renderList(width int) string {
+	var out []string
+	if m.showFilterLine() {
+		out = append(out, lipgloss.NewStyle().Foreground(colorAccent).Render("/ "+m.filterQuery))
+	}
+	lines, _, _ := m.listLines(width)
+	start := min(m.listOffset, len(lines))
+	end := min(start+m.listHeight(), len(lines))
+	out = append(out, lines[start:end]...)
+	return strings.Join(out, "\n")
 }
 
 func jobIcon(tj *trackedJob, status jobs.Status) string {
@@ -1899,6 +2023,8 @@ func (m Model) renderHelp() string {
 			row("⧉ after a name", "enter runs it with the full terminal (terminal: true)") + "\n" +
 			row(".", "run the last command run in this repo again, same answers") + "\n" +
 			row("R", "run the selected command with the answers you last gave it") + "\n" +
+			row("pgup/pgdn", "move a page up / down") + "\n" +
+			row("home/g, end/G", "first / last command") + "\n" +
 			row("/", "filter by name") + "\n" +
 			row("yellow name", "a project command replacing your global script of that name") + "\n" +
 			row("tab", "next panel") + "\n" +

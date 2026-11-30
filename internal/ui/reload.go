@@ -111,6 +111,7 @@ func (m Model) applyLoaded(l *Loaded) Model {
 		selected = m.rows[m.cursor].cmd.ID
 	}
 	prevPending, promptWasOpen := m.pendingTrust, m.trustPromptOpen
+	offset := m.listOffset
 
 	old := map[string]bool{}
 	for _, w := range m.warnings {
@@ -143,6 +144,11 @@ func (m Model) applyLoaded(l *Loaded) Model {
 			}
 		}
 	}
+	// setGroups reset the window; put it back, then keep the cursor in it.
+	if selected != "" {
+		m.listOffset = offset
+	}
+	m.scrollListToCursor()
 
 	var parts []string
 	after := listed(m.allRows)
