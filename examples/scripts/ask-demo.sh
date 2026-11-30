@@ -1,5 +1,5 @@
 #!/bin/sh
-# Demo: a script asking questions mid-run with `lazycmd ask` / `lazycmd pick`.
+# Demo: a script asking questions mid-run with `lazycmd ask` / `pick` / `confirm`.
 # In the lazycmd panel each question is a popup. Run it in a plain terminal
 # (or with t in lazycmd) and the same questions are asked on the terminal,
 # with fzf for the picks if it's installed.
@@ -22,6 +22,8 @@ done
 
 token=$(lazycmd ask "Token? (anything; it's never shown)" --secret) || token=""
 echo "token:    ${#token} characters"
+
+lazycmd confirm "Really do it?" || { echo "not confirmed (exit $?)"; exit 1; }
 
 echo
 echo "Done. Nothing was released."

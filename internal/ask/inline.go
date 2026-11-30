@@ -31,7 +31,7 @@ var richTerminal = func(tty io.ReadWriteCloser) bool {
 var formAsk = askForm
 
 // askForm answers req with a one-field form drawn on tty, styled like
-// lazycmd's own forms: a text input for ask (masked for --secret), a
+// lazycmd's own forms: a text input for ask (masked for --secret), yes/no buttons for confirm, a
 // select or multi-select with / to filter for pick. Typing works at
 // once; enter answers, esc or ctrl+c cancels. When it's done the form is
 // replaced by one line with the question and the answer (a secret shows
@@ -61,8 +61,11 @@ func askForm(tty io.ReadWriteCloser, req Request) (Response, error) {
 
 	var value string
 	var values []string
+	yes := req.Default == "yes"
 	var field huh.Field
 	switch {
+	case req.Kind == KindConfirm:
+		field = huh.NewConfirm().Title(prompt).Affirmative("Yes").Negative("No").Value(&yes)
 	case req.Kind == KindAsk:
 		if !req.Secret {
 			value = req.Default
@@ -108,6 +111,12 @@ func askForm(tty io.ReadWriteCloser, req Request) (Response, error) {
 	var shown string
 	resp := Response{Value: value}
 	switch {
+	case req.Kind == KindConfirm:
+		resp.Value = "no"
+		if yes {
+			resp.Value = "yes"
+		}
+		shown = resp.Value
 	case req.Kind == KindAsk && req.Secret:
 		if value == "" {
 			resp.Value = req.Default

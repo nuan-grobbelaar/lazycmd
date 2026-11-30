@@ -338,3 +338,73 @@ func TestSelectedJobRowIsOneBand(t *testing.T) {
 		t.Errorf("name and time aren't on the selection band: %q", row)
 	}
 }
+
+// --- lazycmd confirm popups ---
+
+func openConfirmPopup(t *testing.T, def string) (Model, *trackedJob, chan ask.Response) {
+	t.Helper()
+	m, srv := askModel(t, config.ResolvedCommand{ID: "global:slow", Name: "slow", Run: "sleep 10"})
+	m = startNamed(t, m, "slow")
+	tj := m.jobs[0]
+	t.Cleanup(func() { tj.job.Kill() })
+	ch := sendAsk(srv, tj.askToken, ask.Request{Kind: ask.KindConfirm, Prompt: "Go on?", Default: def})
+	m = pollUntil(t, m, func(m Model) bool { return m.askPopup != nil })
+	if v := m.View(); !strings.Contains(v, "Go on?") || !strings.Contains(v, "Yes") || !strings.Contains(v, "No") {
+		t.Errorf("popup lacks the question or buttons:\n%s", v)
+	}
+	return m, tj, ch
+}
+
+func TestConfirmPopupAnswers(t *testing.T) {
+	// The default is preselected: enter alone answers it.
+	for def, want := range map[string]string{"": "no", "no": "no", "yes": "yes"} {
+		m, tj, ch := openConfirmPopup(t, def)
+		if *m.askPopup.yes != (want == "yes") {
+			t.Errorf("default %q: preselected yes = %v", def, *m.askPopup.yes)
+		}
+		m = pressAndRun(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+		if r := waitResp(t, ch); r.Value != want || r.Cancelled {
+			t.Errorf("default %q, enter: %+v, want %q", def, r, want)
+		}
+		if m.askPopup != nil || len(tj.asks) != 0 {
+			t.Error("popup or queue not cleared")
+		}
+	}
+
+	// y and n answer at once.
+	m, _, ch := openConfirmPopup(t, "no")
+	pressAndRun(t, m, runes("y"))
+	if r := waitResp(t, ch); r.Value != "yes" {
+		t.Errorf("y: %+v", r)
+	}
+	m, _, ch = openConfirmPopup(t, "yes")
+	pressAndRun(t, m, runes("n"))
+	if r := waitResp(t, ch); r.Value != "no" {
+		t.Errorf("n: %+v", r)
+	}
+
+	// Arrows move the choice, enter sends it.
+	m, _, ch = openConfirmPopup(t, "no")
+	m, _ = sendKey(t, m, tea.KeyMsg{Type: tea.KeyLeft})
+	pressAndRun(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	if r := waitResp(t, ch); r.Value != "yes" {
+		t.Errorf("left then enter: %+v", r)
+	}
+	m, _, ch = openConfirmPopup(t, "yes")
+	m, _ = sendKey(t, m, tea.KeyMsg{Type: tea.KeyRight})
+	pressAndRun(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	if r := waitResp(t, ch); r.Value != "no" {
+		t.Errorf("right then enter: %+v", r)
+	}
+}
+
+func TestConfirmPopupEscCancels(t *testing.T) {
+	m, _, ch := openConfirmPopup(t, "yes")
+	m, _ = sendKey(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	if r := waitResp(t, ch); !r.Cancelled || r.Value != "" {
+		t.Errorf("esc: %+v", r)
+	}
+	if m.askPopup != nil {
+		t.Error("popup still open")
+	}
+}

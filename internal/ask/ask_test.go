@@ -341,3 +341,176 @@ func TestRichTerminalRouting(t *testing.T) {
 		t.Errorf("long pick: code %d out %q forms %d (want fzf)", code, out, formCalls)
 	}
 }
+
+// --- confirm ---
+
+func TestParseArgsConfirm(t *testing.T) {
+	ok := map[string]string{
+		"":              "no",
+		"--default yes": "yes",
+		"--default Y":   "yes",
+		"--default no":  "no",
+		"--default n":   "no",
+		"--default YES": "yes",
+		"--default=yes": "yes",
+	}
+	for flags, want := range ok {
+		args := append([]string{"Go?"}, strings.Fields(flags)...)
+		req, err := parseArgs(KindConfirm, args)
+		if err != nil || req.Default != want || req.Prompt != "Go?" || req.Kind != KindConfirm {
+			t.Errorf("%q: %+v, %v; want default %q", flags, req, err, want)
+		}
+	}
+	bad := [][]string{
+		{"Go?", "--default", "maybe"},
+		{"Go?", "--default="},
+		{"Go?", "--default"},
+		{"Go?", "--secret"},
+		{"Go?", "--multi"},
+		{},
+		{"a", "b"},
+	}
+	for _, args := range bad {
+		if _, err := parseArgs(KindConfirm, args); err == nil {
+			t.Errorf("%v: want an error", args)
+		}
+	}
+}
+
+func TestValidateConfirm(t *testing.T) {
+	good := []Request{
+		{Kind: KindConfirm, Prompt: "?"},
+		{Kind: KindConfirm, Prompt: "?", Default: "yes"},
+		{Kind: KindConfirm, Prompt: "?", Default: "no"},
+	}
+	for _, r := range good {
+		if err := r.validate(); err != nil {
+			t.Errorf("%+v: %v", r, err)
+		}
+	}
+	bad := map[string]Request{
+		"options":     {Kind: KindConfirm, Options: []Option{{Value: "a"}}},
+		"multi":       {Kind: KindConfirm, Multi: true},
+		"secret":      {Kind: KindConfirm, Secret: true},
+		"bad default": {Kind: KindConfirm, Default: "maybe"},
+		"y default":   {Kind: KindConfirm, Default: "y"},
+	}
+	for name, r := range bad {
+		if err := r.validate(); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+}
+
+func TestMainConfirmViaSocket(t *testing.T) {
+	s := newServer(t)
+	t.Setenv(EnvSock, s.Path())
+	t.Setenv(EnvToken, s.Register("j"))
+
+	cases := []struct {
+		name string
+		resp Response
+		code int
+	}{
+		{"yes", Response{Value: "yes"}, ExitOK},
+		{"no", Response{Value: "no"}, ExitCancelled},
+		{"cancelled", Response{Cancelled: true}, ExitCancelled},
+		{"junk", Response{Value: "banana"}, ExitUsage},
+		{"empty", Response{}, ExitUsage},
+	}
+	for _, c := range cases {
+		type result struct {
+			code     int
+			out, err string
+		}
+		ch := make(chan result, 1)
+		go func() {
+			code, out, errOut := runMain(t, KindConfirm, []string{"Go?", "--default", "y"}, "", false)
+			ch <- result{code, out, errOut}
+		}()
+		p := next(t, s)
+		if p.Req.Kind != KindConfirm || p.Req.Prompt != "Go?" || p.Req.Default != "yes" {
+			t.Fatalf("%s: request = %+v", c.name, p.Req)
+		}
+		p.Answer(c.resp)
+		r := <-ch
+		if r.code != c.code || r.out != "" {
+			t.Errorf("%s: code %d out %q, want code %d and no output", c.name, r.code, r.out, c.code)
+		}
+		if c.code == ExitUsage && r.err == "" {
+			t.Errorf("%s: no message on stderr", c.name)
+		}
+	}
+}
+
+func TestConfirmTTY(t *testing.T) {
+	cases := []struct {
+		name, input, def string
+		want             Response
+		hint             string
+	}{
+		{"y", "y\n", "", Response{Value: "yes"}, "[y/N]"},
+		{"YES padded", "  YES \n", "", Response{Value: "yes"}, "[y/N]"},
+		{"n", "n\n", "yes", Response{Value: "no"}, "[Y/n]"},
+		{"No", "No\n", "yes", Response{Value: "no"}, "[Y/n]"},
+		{"empty, default no", "\n", "no", Response{Value: "no"}, "[y/N]"},
+		{"empty, default yes", "\n", "yes", Response{Value: "yes"}, "[Y/n]"},
+		{"junk then y", "what\ny\n", "", Response{Value: "yes"}, "[y/N]"},
+		{"EOF", "", "", Response{Cancelled: true}, "[y/N]"},
+		{"junk then EOF", "what\n", "yes", Response{Cancelled: true}, "[Y/n]"},
+	}
+	for _, c := range cases {
+		tty := &fakeTTY{in: strings.NewReader(c.input)}
+		got, err := confirmTTY(tty, Request{Kind: KindConfirm, Prompt: "Go?", Default: c.def})
+		if err != nil || got.Value != c.want.Value || got.Cancelled != c.want.Cancelled {
+			t.Errorf("%s: %+v, %v; want %+v", c.name, got, err, c.want)
+		}
+		if out := tty.out.String(); !strings.HasPrefix(out, "Go? "+c.hint+" ") {
+			t.Errorf("%s: prompt = %q, want %s", c.name, out, c.hint)
+		}
+		if reasked := strings.Contains(tty.out.String(), "  answer y or n\n"); reasked != strings.HasPrefix(c.name, "junk") {
+			t.Errorf("%s: re-ask message shown = %v (%q)", c.name, reasked, tty.out.String())
+		}
+	}
+}
+
+func TestFallbackConfirmOnTerminal(t *testing.T) {
+	withTTY(t, "y\n")
+	if code, out, _ := runMain(t, KindConfirm, []string{"Go?"}, "", true); code != ExitOK || out != "" {
+		t.Errorf("y: code %d out %q", code, out)
+	}
+	withTTY(t, "\n")
+	if code, _, _ := runMain(t, KindConfirm, []string{"Go?"}, "", true); code != ExitCancelled {
+		t.Errorf("empty, default no: code %d, want 1", code)
+	}
+	withTTY(t, "\n")
+	if code, _, _ := runMain(t, KindConfirm, []string{"Go?", "--default=yes"}, "", true); code != ExitOK {
+		t.Errorf("empty, default yes: code %d, want 0", code)
+	}
+	withTTY(t, "")
+	if code, _, _ := runMain(t, KindConfirm, []string{"Go?"}, "", true); code != ExitCancelled {
+		t.Errorf("EOF: code %d, want 1", code)
+	}
+
+	// No tty at all: exit 2. Confirm never uses fzf, even when installed.
+	withTTY(t, "")
+	openTTY = func() (io.ReadWriteCloser, error) { return nil, os.ErrNotExist }
+	lookFzf = func() (string, error) { return "/bin/false", nil }
+	if code, _, errOut := runMain(t, KindConfirm, []string{"Go?"}, "", false); code != ExitUsage || !strings.Contains(errOut, "no terminal") {
+		t.Errorf("no tty: code %d, stderr %q", code, errOut)
+	}
+}
+
+func TestRichTerminalConfirmUsesForm(t *testing.T) {
+	withTTY(t, "")
+	oldRich, oldForm := richTerminal, formAsk
+	t.Cleanup(func() { richTerminal, formAsk = oldRich, oldForm })
+	richTerminal = func(io.ReadWriteCloser) bool { return true }
+	formAsk = func(_ io.ReadWriteCloser, req Request) (Response, error) {
+		return Response{Value: "yes"}, nil
+	}
+	lookFzf = func() (string, error) { return "/bin/false", nil }
+	if code, out, _ := runMain(t, KindConfirm, []string{"Go?"}, "", true); code != ExitOK || out != "" {
+		t.Errorf("code %d out %q", code, out)
+	}
+}

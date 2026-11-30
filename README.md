@@ -31,7 +31,7 @@ Opening lazycmd in a repo never executes anything from that repo's config. Comma
 - [Params](#params)
 - [Passing params to a command](#passing-params-to-a-command)
 - [Asking before running: confirm](#asking-before-running-confirm)
-- [Asking questions from a script: lazycmd ask / pick](#asking-questions-from-a-script-lazycmd-ask--pick)
+- [Asking questions from a script: lazycmd ask / pick / confirm](#asking-questions-from-a-script-lazycmd-ask--pick--confirm)
 - [Plain scripts and sidecars](#plain-scripts-and-sidecars)
 - [Running one script inline](#running-one-script-inline)
 - [commands.yaml](#commandsyaml)
@@ -59,7 +59,7 @@ The left column has `[1] Commands` over `[2] Jobs`. `[3] Output` fills the right
 | `x` | Jobs | stop the job |
 | `r` | Jobs | restart it with the same params (an earlier run: with the answers last given to that command, like `R`) |
 | `H` | Jobs | show or hide this repo's **earlier runs**, from past sessions, above this session's jobs (`[2] Jobs + history`). `enter` on one shows its saved output and how it ended |
-| `?` before a job | Jobs | it's waiting for an answer (`lazycmd ask` / `pick`, or a prompt): view it to answer |
+| `?` before a job | Jobs | it's waiting for an answer (`lazycmd ask` / `pick` / `confirm`, or a prompt): view it to answer |
 | `/` | Output | search the output (`enter` keeps the search, `esc` clears it) |
 | `n` / `N` | Output | next / previous match of the search |
 | `i` | Output | focus mode: keys go straight to the running job; `esc` leaves |
@@ -284,7 +284,7 @@ deploy:
 - It also asks on `.` / `R` re-runs and on `r` restarts in the Jobs panel.
 - A [profile](#project-profiles) can add a confirm to any command in one repo, including feature commands and global scripts: `confirm: { "npm: deploy": true }`. It can change a command's question, but can't remove one.
 
-## Asking questions from a script: lazycmd ask / pick
+## Asking questions from a script: lazycmd ask / pick / confirm
 
 A script can ask something mid-run. Inside lazycmd it opens a popup; anywhere else it asks on the terminal, so the same script works in both:
 
@@ -293,13 +293,18 @@ name=$(lazycmd ask "Release name?" --default "$(date +%F)") || exit 1
 token=$(lazycmd ask "Token?" --secret)
 module=$(find . -name pom.xml | lazycmd pick "Module?")
 for t in $(printf 'api\nweb\nworker\n' | lazycmd pick "Targets?" --multi); do echo "$t"; done
+lazycmd confirm "Deploy to prod?" || exit
+lazycmd confirm "Run migrations too?" --default yes && ./migrate.sh
 ```
 
 | | |
 |---|---|
 | `lazycmd ask PROMPT` | a line of text. `--default VALUE` pre-fills it; `--secret` hides what's typed |
 | `lazycmd pick PROMPT` | one of the lines on stdin. A line `VALUE<TAB>LABEL` shows the label and prints the value. `--multi` picks several, printed one per line |
-| exit code | `0` with the answer on stdout; `1` if cancelled (like fzf); `2` for a usage error |
+| `lazycmd confirm PROMPT` | a yes/no question. `--default yes\|no` (also `y`/`n`, any case) preselects the answer; without it the default is no. Prints nothing: the exit code is the answer |
+| exit code | `0` with the answer on stdout (`confirm`: yes); `1` if cancelled (like fzf), and for `confirm` also no; `2` for a usage error |
+
+`lazycmd confirm` asks mid-script. It differs from a command's [`confirm:` setting](#asking-before-running-confirm), which asks once before the command starts.
 
 - **`pick`'s input:** the options must be piped in; run from a terminal with nothing piped, it exits `2`. Blank lines are skipped and spaces around each value and label are trimmed. No options at all exits `1`, as if cancelled, so `|| exit 1` covers an empty list too. Input over 1 MB is cut off.
 - **In the panel:** if the job is the one you're viewing, its question pops up straight away. Otherwise the job gets a `?` in the Jobs panel and waits, never taking focus away from what you're doing. View the job to answer. `esc` cancels (the script sees exit code 1). If the job is stopped while asking, the question goes away.
@@ -329,12 +334,12 @@ lc scripts/deploy.sh env=prod tag=v1.2  # the form starts with these filled in
 lc ./build.sh --fast                    # no sidecar: runs at once, args passed through
 ```
 
-`lc <script>` runs one script in the terminal you're in, without opening the TUI. The argument is a path to an executable file. `ask` and `pick` are taken (see [lazycmd ask / pick](#asking-questions-from-a-script-lazycmd-ask--pick)), so run a script with one of those names as `./ask`.
+`lc <script>` runs one script in the terminal you're in, without opening the TUI. The argument is a path to an executable file. `ask`, `pick` and `confirm` are taken (see [lazycmd ask / pick / confirm](#asking-questions-from-a-script-lazycmd-ask--pick--confirm)), so run a script with one of those names as `./ask`.
 
 - **With a sidecar**, the script's form shows below your prompt: the same fields, keys and checks as in the TUI, including `options_cmd`, followed by its `confirm` question if it has one. The sidecar is the `<name>.lazycmd.yaml` beside the script, or an entry in the matching [profile's `sidecars:`](#project-profiles), which wins. The profile's `params:`, `defaults:` and `confirm:` for it apply too. Extra arguments are `name=value` presets for the form; an unknown name, or a value that isn't one of a select's options, is an error. A `secret` can't be given this way (it would show in `ps` and your shell history): set it in the environment, `LC_TOKEN=... lc deploy.sh`, and leave the field empty.
 - **Without a sidecar** nothing is asked. The script runs straight away with your arguments as they are.
 - Either way, lazycmd then **replaces itself with the script** (`exec`). The output stays in your scrollback, Ctrl-C goes to the script, and the exit status is the script's own. `esc` or Ctrl-C in the form cancels with status 130. After the form, one line such as `deploy  $ scripts/deploy.sh prod` is left above the script's output, so you can see what ran.
-- Inside the script, [`lazycmd ask` / `lazycmd pick`](#asking-questions-from-a-script-lazycmd-ask--pick) ask on this terminal, as they do outside lazycmd.
+- Inside the script, [`lazycmd ask` / `pick` / `confirm`](#asking-questions-from-a-script-lazycmd-ask--pick--confirm) ask on this terminal, as they do outside lazycmd.
 - **Without a terminal** (stdin is a pipe, or in CI) the form is skipped. The defaults and `name=value` arguments are the answers, a select with no default takes its first option, and a required field left empty is an error. A script with `confirm` refuses to run, since nothing can answer the question.
 - It runs no job: there's no log file, and it doesn't count towards "run last" or usage.
 

@@ -24,8 +24,10 @@ const (
 const usage = `usage:
   lazycmd ask PROMPT [--default VALUE] [--secret]
   lazycmd pick PROMPT [--multi]      (options on stdin, one per line: VALUE or VALUE<TAB>LABEL)
+  lazycmd confirm PROMPT [--default yes|no]   (default: no)
 
 Prints the answer (pick --multi: one choice per line). Exits 1 if cancelled.
+confirm prints nothing: exit 0 is yes, 1 is no or cancelled.
 Inside lazycmd this opens a popup; elsewhere it asks on the terminal
 with a small inline form (a pick of more than 200 options uses fzf when
 it's installed; TERM=dumb gets a plain prompt).`
@@ -46,7 +48,7 @@ var (
 	lookFzf = func() (string, error) { return exec.LookPath("fzf") }
 )
 
-// Main runs `lazycmd ask|pick args...` and returns the exit code.
+// Main runs `lazycmd ask|pick|confirm args...` and returns the exit code.
 // stdinIsTTY says whether stdin is a terminal (pick needs it piped).
 func Main(kind string, args []string, stdin io.Reader, stdinIsTTY bool, stdout, stderr io.Writer) int {
 	req, err := parseArgs(kind, args)
@@ -88,6 +90,15 @@ func Main(kind string, args []string, stdin io.Reader, stdinIsTTY bool, stdout, 
 		return ExitUsage
 	case resp.Cancelled:
 		return ExitCancelled
+	case kind == KindConfirm:
+		switch resp.Value {
+		case "yes":
+			return ExitOK
+		case "no":
+			return ExitCancelled
+		}
+		fmt.Fprintf(stderr, "lazycmd confirm: unexpected answer %q\n", resp.Value)
+		return ExitUsage
 	case req.Multi:
 		for _, v := range resp.Values {
 			fmt.Fprintln(stdout, v)
@@ -101,6 +112,7 @@ func Main(kind string, args []string, stdin io.Reader, stdinIsTTY bool, stdout, 
 func parseArgs(kind string, args []string) (Request, error) {
 	req := Request{Kind: kind}
 	var positional []string
+	hasDefault := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
@@ -108,14 +120,16 @@ func parseArgs(kind string, args []string) (Request, error) {
 			req.Secret = true
 		case a == "--multi" && kind == KindPick:
 			req.Multi = true
-		case a == "--default" && kind == KindAsk:
+		case a == "--default" && (kind == KindAsk || kind == KindConfirm):
 			if i+1 >= len(args) {
 				return req, errors.New("--default needs a value")
 			}
 			i++
 			req.Default = args[i]
-		case strings.HasPrefix(a, "--default=") && kind == KindAsk:
+			hasDefault = true
+		case strings.HasPrefix(a, "--default=") && (kind == KindAsk || kind == KindConfirm):
 			req.Default = strings.TrimPrefix(a, "--default=")
+			hasDefault = true
 		case a == "-h" || a == "--help":
 			return req, errors.New("help")
 		case strings.HasPrefix(a, "-") && a != "-":
@@ -128,6 +142,21 @@ func parseArgs(kind string, args []string) (Request, error) {
 		return req, errors.New("give exactly one PROMPT")
 	}
 	req.Prompt = positional[0]
+	if kind == KindConfirm {
+		switch strings.ToLower(req.Default) {
+		case "":
+			if hasDefault {
+				return req, errors.New("--default must be yes or no")
+			}
+			req.Default = "no"
+		case "yes", "y":
+			req.Default = "yes"
+		case "no", "n":
+			req.Default = "no"
+		default:
+			return req, errors.New("--default must be yes or no")
+		}
+	}
 	return req, nil
 }
 
@@ -159,7 +188,7 @@ func local(req Request) (Response, error) {
 		defer tty.Close()
 	}
 	rich := ttyErr == nil && richTerminal(tty)
-	if req.Kind == KindPick {
+	if req.Kind == KindPick { // confirm never uses fzf
 		if fzf, err := lookFzf(); err == nil && (!rich || len(req.Options) > fzfThreshold) {
 			return pickFzf(fzf, req)
 		}
@@ -170,10 +199,44 @@ func local(req Request) (Response, error) {
 	if rich {
 		return formAsk(tty, req)
 	}
-	if req.Kind == KindPick {
+	switch req.Kind {
+	case KindPick:
 		return pickMenu(tty, req)
+	case KindConfirm:
+		return confirmTTY(tty, req)
 	}
 	return askTTY(tty, req)
+}
+
+// confirmTTY is the plain-prompt confirm: PROMPT [y/N], asking again
+// until the answer is y or n (empty takes the default).
+func confirmTTY(tty io.ReadWriteCloser, req Request) (Response, error) {
+	hint := "[y/N]"
+	if req.Default == "yes" {
+		hint = "[Y/n]"
+	}
+	for {
+		fmt.Fprint(tty, req.Prompt+" "+hint+" ")
+		line, err := readLine(tty)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return Response{Cancelled: true}, nil
+			}
+			return Response{}, err
+		}
+		switch strings.ToLower(strings.TrimSpace(line)) {
+		case "y", "yes":
+			return Response{Value: "yes"}, nil
+		case "n", "no":
+			return Response{Value: "no"}, nil
+		case "":
+			if req.Default == "yes" {
+				return Response{Value: "yes"}, nil
+			}
+			return Response{Value: "no"}, nil
+		}
+		fmt.Fprintln(tty, "  answer y or n")
+	}
 }
 
 func askTTY(tty io.ReadWriteCloser, req Request) (Response, error) {

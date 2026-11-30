@@ -20,7 +20,7 @@ import (
 // A script without one runs straight away, with args passed through as
 // they are. Either way lazycmd then replaces itself with the script
 // (exec), so its output, Ctrl-C and exit status are the script's own,
-// and `lazycmd ask` / `lazycmd pick` inside it ask on this terminal.
+// and `lazycmd ask` / `pick` / `confirm` inside it ask on this terminal.
 func runInline(globalDir, cwd, script string, args []string, interactive bool, stderr io.Writer) int {
 	profile, _ := config.LoadProfile(globalDir, cwd)
 	cmd, hasSidecar, err := config.InlineCommand(globalDir, cwd, script, profile)

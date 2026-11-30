@@ -15,13 +15,14 @@ import (
 	"lazycmd/internal/safetext"
 )
 
-// askPopup is an open question from a job (lazycmd ask / pick).
+// askPopup is an open question from a job (lazycmd ask / pick / confirm).
 type askPopup struct {
 	job   *trackedJob
 	p     *ask.Pending
 	form  *huh.Form
 	value *string
 	multi *[]string
+	yes   *bool
 }
 
 // WithAsk connects the server jobs send questions to. Without it, jobs
@@ -121,10 +122,13 @@ func (m *Model) maybeOpenAsk() tea.Cmd {
 		return nil
 	}
 	p := tj.asks[0]
-	a := &askPopup{job: tj, p: p, value: new(string), multi: new([]string)}
+	a := &askPopup{job: tj, p: p, value: new(string), multi: new([]string), yes: new(bool)}
 	title := safetext.Line(p.Req.Prompt)
 	var field huh.Field
 	switch {
+	case p.Req.Kind == ask.KindConfirm:
+		*a.yes = p.Req.Default == "yes"
+		field = huh.NewConfirm().Title(title).Affirmative("Yes").Negative("No").Value(a.yes)
 	case p.Req.Kind == ask.KindAsk:
 		*a.value = p.Req.Default
 		in := huh.NewInput().Title(title).Value(a.value)
@@ -184,6 +188,12 @@ func (m Model) updateAskPopup(msg tea.Msg) (tea.Model, tea.Cmd) {
 		resp := ask.Response{Value: *a.value}
 		if a.p.Req.Multi {
 			resp = ask.Response{Values: append([]string{}, *a.multi...)}
+		}
+		if a.p.Req.Kind == ask.KindConfirm {
+			resp = ask.Response{Value: "no"}
+			if *a.yes {
+				resp.Value = "yes"
+			}
 		}
 		m.finishAsk(resp)
 		return m, nil

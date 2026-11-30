@@ -2,11 +2,12 @@
 //
 //	name=$(lazycmd ask "Release name?" --default "$(date +%F)")
 //	module=$(find . -name pom.xml | lazycmd pick "Module?")
+//	lazycmd confirm "Deploy to prod?" || exit
 //
 // Inside lazycmd the question becomes a popup. lazycmd runs a Server on
 // a Unix socket in a private (0700) folder, and gives each panel job
 // LC_ASK_SOCK (the socket) and LC_ASK_TOKEN (a random token that names
-// the job). The `lazycmd ask` / `lazycmd pick` client sends one request
+// the job). The `lazycmd ask` / `pick` / `confirm` client sends one request
 // and waits for the answer. Outside lazycmd (no LC_ASK_SOCK, which
 // includes commands run with the real terminal) the client asks on
 // /dev/tty instead, and pick uses fzf when it's installed, so the same
@@ -38,8 +39,9 @@ const (
 )
 
 const (
-	KindAsk  = "ask"
-	KindPick = "pick"
+	KindAsk     = "ask"
+	KindPick    = "pick"
+	KindConfirm = "confirm"
 
 	maxRequest = 1 << 20 // bytes; a pick list bigger than this is a mistake
 )
@@ -63,7 +65,8 @@ type Request struct {
 }
 
 // Response is the answer, sent back as a single JSON line. Values holds
-// a multi pick's choices; Value everything else.
+// a multi pick's choices; Value everything else (a confirm's is "yes" or
+// "no").
 type Response struct {
 	Value     string   `json:"value,omitempty"`
 	Values    []string `json:"values,omitempty"`
@@ -83,6 +86,13 @@ func (r Request) validate() error {
 		}
 		if r.Secret {
 			return errors.New("pick can't be secret")
+		}
+	case KindConfirm:
+		if len(r.Options) > 0 || r.Multi || r.Secret {
+			return errors.New("confirm takes no options")
+		}
+		if r.Default != "" && r.Default != "yes" && r.Default != "no" {
+			return errors.New("confirm default must be yes or no")
 		}
 	default:
 		return fmt.Errorf("unknown kind %q", r.Kind)
