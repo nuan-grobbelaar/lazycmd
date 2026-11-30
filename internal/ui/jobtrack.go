@@ -20,7 +20,7 @@ type trackedJob struct {
 	needsInput       bool
 	dismissedForText string
 
-	asks     []*ask.Pending // questions from lazycmd ask/pick, oldest first
+	asks     []*ask.Pending // questions from lazycmd ask/pick/confirm, oldest first
 	askToken string         // its LC_ASK_TOKEN, forgotten when it ends
 
 	past *jobs.PastJob // set for an earlier run, listed from history

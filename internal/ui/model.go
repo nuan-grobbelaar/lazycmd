@@ -126,7 +126,7 @@ type Model struct {
 	// confirm:, shown after its form and before anything runs.
 	confirm *pendingConfirm
 
-	askServer *ask.Server // where jobs' lazycmd ask/pick questions arrive; nil without
+	askServer *ask.Server // where jobs' lazycmd ask/pick/confirm questions arrive; nil without
 	askPopup  *askPopup   // the question being answered, if any
 
 	ready bool
