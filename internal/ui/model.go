@@ -742,6 +742,7 @@ func (m Model) updateFiltering(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.applyFilter()
 	case tea.KeyEnter:
 		m.filtering = false
+		m.scrollListToCursor() // the filter line may have just gone, freeing a line
 	case tea.KeyBackspace:
 		if len(m.filterQuery) > 0 {
 			m.filterQuery = m.filterQuery[:len(m.filterQuery)-1]
@@ -806,6 +807,7 @@ func (m Model) updateNormal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "/":
 		m.filtering = true
+		m.scrollListToCursor() // the filter line takes a line from the list
 		return m, nil
 	case "esc":
 		if m.filterQuery != "" {
@@ -1307,7 +1309,7 @@ func (m *Model) moveCursorTo(i int) {
 // movePage moves the cursor by one page of rows in direction dir
 // (+1/-1), stopping at the first/last selectable row.
 func (m *Model) movePage(dir int) {
-	for i := 0; i < m.listHeight(); i++ {
+	for i := 0; i < max(1, m.listHeight()); i++ {
 		before := m.cursor
 		m.moveCursor(dir)
 		if m.cursor == before {
@@ -1758,14 +1760,14 @@ func (m Model) listLines(width int) (lines []string, cursorLine int, rowLine []i
 func (m Model) showFilterLine() bool { return m.filtering || m.filterQuery != "" }
 
 // listHeight is how many lines of the list fit in the Commands panel,
-// after its borders and the pinned filter line.
+// after its borders and the pinned filter line (0 on a tiny terminal).
 func (m Model) listHeight() int {
 	_, _, jobsH, bodyHeight := m.dims()
 	h := bodyHeight - jobsH - 2
 	if m.showFilterLine() {
 		h--
 	}
-	return max(1, h)
+	return max(0, h)
 }
 
 // listWidth is the inner width of the Commands panel.

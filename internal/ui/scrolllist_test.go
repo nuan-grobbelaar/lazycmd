@@ -230,3 +230,77 @@ func TestListTitleScrollHint(t *testing.T) {
 		t.Fatalf("fits: %q", title(m))
 	}
 }
+
+func TestListFilterLineAppearingKeepsCursorVisible(t *testing.T) {
+	m := scrollModel(t, 40, 20)
+	m = scrollPress(t, m, "end")
+	m = scrollPress(t, m, "/")
+	if !strings.Contains(plainView(m), "▸ "+m.rows[m.cursor].label) {
+		t.Fatal("cursor not visible after / opened the filter line")
+	}
+	m, _ = sendKey(t, m, tea.KeyMsg{Type: tea.KeyEnter}) // empty query: the line goes away
+	view := plainView(m)
+	if !strings.Contains(view, "▸ "+m.rows[m.cursor].label) {
+		t.Fatal("cursor not visible after enter closed the filter line")
+	}
+	// The list is longer than the window, so no blank gap at the bottom.
+	lines, _, _ := m.listLines(m.listWidth())
+	if m.listOffset+m.listHeight() > len(lines) {
+		t.Fatalf("offset %d leaves a gap (height %d, %d lines)", m.listOffset, m.listHeight(), len(lines))
+	}
+	if m.listOffset != len(lines)-m.listHeight() {
+		t.Fatalf("offset %d, want window flush with the end (%d)", m.listOffset, len(lines)-m.listHeight())
+	}
+}
+
+func TestListTinyHeightDoesNotPanic(t *testing.T) {
+	for _, h := range []int{3, 5, 6, 7} {
+		m := scrollModel(t, 40, h)
+		for _, k := range []string{"down", "end", "pgup", "pgdown", "home", "/", "x"} {
+			m = scrollPress(t, m, k)
+			_ = m.View()
+		}
+		m, _ = sendKey(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+		_ = m.View()
+	}
+	m := scrollModel(t, 40, 5)
+	if m.listHeight() != 0 {
+		t.Skipf("height %d, not the zero-row case", m.listHeight())
+	}
+	start := m.cursor
+	m = scrollPress(t, m, "pgdown")
+	if m.cursor == start {
+		t.Fatal("pgdown did not move with a zero-height list")
+	}
+}
+
+func TestListReloadWhileScrolled(t *testing.T) {
+	m := scrollModel(t, 40, 20)
+	for i := 0; i < 25; i++ {
+		m = scrollPress(t, m, "down")
+	}
+	off, id := m.listOffset, currentID(m)
+	if off == 0 {
+		t.Fatal("expected scrolling")
+	}
+	m = m.applyLoaded(&Loaded{Groups: manyGroups(40)})
+	if m.listOffset != off || currentID(m) != id {
+		t.Fatalf("reload moved offset %d->%d or cursor %q->%q", off, m.listOffset, id, currentID(m))
+	}
+
+	// Commands vanish above the cursor: it must stay on screen.
+	groups := manyGroups(40)
+	groups[0].Commands = groups[0].Commands[8:]
+	groups[1].Commands = groups[1].Commands[3:]
+	m = m.applyLoaded(&Loaded{Groups: groups})
+	if currentID(m) != id {
+		t.Fatalf("cursor %q, want %q", currentID(m), id)
+	}
+	if !strings.Contains(plainView(m), "▸ "+m.rows[m.cursor].label) {
+		t.Fatal("cursor not visible after reload removed commands above it")
+	}
+	lines, _, _ := m.listLines(m.listWidth())
+	if m.listOffset > len(lines)-m.listHeight() {
+		t.Fatalf("offset %d not clamped", m.listOffset)
+	}
+}
